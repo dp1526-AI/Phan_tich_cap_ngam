@@ -45,11 +45,11 @@ def load_qt_cache():
             return None
     return None
 
-def save_qt_cache(filename, summary_content):
+def save_qt_cache(filename, summary_content, updated_at=None):
     """Lưu bản ghi nhớ QT-CT-02 xuống đĩa để dùng vĩnh viễn cho các lần sau"""
     cache_data = {
         "filename": filename,
-        "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "updated_at": updated_at or time.strftime("%Y-%m-%d %H:%M:%S"),
         "content": summary_content
     }
     with open(QT_CACHE_FILE, "w", encoding="utf-8") as f:
@@ -72,7 +72,7 @@ def fill_report_bytes(data_dict, template_path="Bao_Cao_mau.docx"):
         return None
 
     doc = Document(template_path)
-    clean_data = {k: str(v).replace("*", "").replace("#", "").replace("$", "").strip()
+    clean_data = {k: str(v).replace("*", "").replace("#", "").replace("\$", "").strip()
                   for k, v in data_dict.items()}
 
     def replace_in_paragraphs(paragraphs):
@@ -113,7 +113,7 @@ def upload_bytes_to_gemini(client, uploaded_file):
     return file
 
 def check_and_extract_qt(client, uploaded_file):
-    """Kiểm tra tính hợp lệ VÀ trích xuất toàn bộ tiêu chuẩn QT-CT-02 trong 1 lần gọi duy nhất để tiết kiệm token"""
+    """Kiểm tra tính hợp lệ VÀ trích xuất toàn bộ tiêu chuẩn QT-CT-02 trong 1 lần gọi duy nhất"""
     try:
         pdf_file = upload_bytes_to_gemini(client, uploaded_file)
         prompt = """
@@ -133,8 +133,7 @@ def check_and_extract_qt(client, uploaded_file):
             config=types.GenerateContentConfig(response_mime_type="application/json")
         )
         res = chat.send_message(message=[pdf_file, prompt])
-        
-        # Xóa file trên cloud sau khi đã đọc xong để gọn tài nguyên
+
         try:
             client.files.delete(name=pdf_file.name)
         except Exception:
@@ -170,7 +169,7 @@ def check_bb_validity(client, uploaded_file):
 
 # --- GIAO DIỆN CHÍNH ---
 st.title("⚡ AI Phân Tích & Thẩm Định Biên Bản Cáp Ngầm - EVNHCMC")
-st.caption("Hệ thống tự động ghi nhớ quy trình QT-CT-02 (tối ưu token) & Đối soát biên bản hiện trường")
+st.caption("Hệ thống tự động ghi nhớ, xuất/nhập file học quy trình QT-CT-02 (tối ưu token) & Đối soát biên bản hiện trường")
 
 qt_cache = load_qt_cache()
 
@@ -183,48 +182,95 @@ with st.sidebar:
     if qt_cache:
         st.success(f"Đã ghi nhớ: `{qt_cache['filename']}`")
         st.caption(f"Cập nhật lúc: {qt_cache['updated_at']}")
-        if st.button("🗑️ Xóa bộ nhớ QT-CT-02 để nạp lại"):
+
+        # Nút tải file học ở sidebar
+        qt_json_bytes = json.dumps(qt_cache, ensure_ascii=False, indent=4).encode("utf-8")
+        st.download_button(
+            label="📥 Xuất file học QT-CT-02 (.json)",
+            data=qt_json_bytes,
+            file_name="qt_ct_02_da_hoc.json",
+            mime="application/json",
+            use_container_width=True
+        )
+
+        if st.button("🗑️ Xóa bộ nhớ QT-CT-02 để nạp lại", use_container_width=True):
             if os.path.exists(QT_CACHE_FILE):
                 os.remove(QT_CACHE_FILE)
             st.rerun()
     else:
-        st.warning("Chưa ghi nhớ quy trình. Vui lòng tải file PDF QT-CT-02 lần đầu.")
+        st.warning("Chưa có bộ nhớ QT-CT-02.")
 
     st.divider()
     st.markdown("**Yêu cầu tệp:**")
-    st.markdown("- Quy trình: `QT-CT-02` (chỉ cần nạp 1 lần)")
+    st.markdown("- Quy trình: `QT-CT-02` (nạp PDF 1 lần hoặc nạp lại file `.json` đã xuất)")
     st.markdown("- Biên bản: `Biên bản thử nghiệm / CBM cáp ngầm`")
 
 col1, col2 = st.columns(2)
 
-# --- CỘT 1: FILE QUY TRÌNH (ƯU TIÊN DÙNG BỘ NHỚ ĐÃ LƯU) ---
+# --- CỘT 1: FILE QUY TRÌNH (DÙNG BỘ NHỚ / XUẤT / NẠP LẠI FILE HỌC) ---
 with col1:
     st.subheader("1. File Quy trình kỹ thuật (QT-CT-02)")
     if qt_cache:
         st.info(
-            f"✅ **Đã sử dụng bản ghi nhớ QT-CT-02** (từ `{qt_cache['filename']}`).\n\n"
-            "Không cần tải lại và không tốn token đọc lại PDF cho các lần đối soát sau!"
+            f"✅ **Đã sẵn sàng từ bộ nhớ QT-CT-02** (nguồn: `{qt_cache['filename']}`).\n\n"
+            "Không cần tải lại PDF và không tốn token đọc lại quy trình!"
+        )
+        # Nút xuất file học ngay trong cột 1 để dễ thao tác
+        qt_json_bytes = json.dumps(qt_cache, ensure_ascii=False, indent=4).encode("utf-8")
+        st.download_button(
+            label="💾 Tải về file đã học (QT-CT-02 .json)",
+            data=qt_json_bytes,
+            file_name="qt_ct_02_da_hoc.json",
+            mime="application/json",
+            key="dl_qt_col1",
+            use_container_width=True
         )
         with st.expander("👁️ Xem nội dung tiêu chuẩn AI đang ghi nhớ"):
             st.text(qt_cache["content"])
         qt_ready = True
     else:
-        uploaded_qt = st.file_uploader("Tải lên Quy trình QT-CT-02 (Chỉ cần nạp 1 lần duy nhất)", type=["pdf"], key="qt_file")
         qt_ready = False
-        if uploaded_qt:
-            if not api_key:
-                st.warning("⚠️ Vui lòng nhập API Key ở thanh bên trái trước.")
-            else:
-                if st.button("💾 Đọc & Ghi nhớ QT-CT-02 (1 lần)", type="primary"):
-                    with st.spinner("🔍 Đang thẩm định và trích xuất toàn bộ tiêu chuẩn QT-CT-02..."):
-                        client_temp = genai.Client(api_key=api_key)
-                        res_qt = check_and_extract_qt(client_temp, uploaded_qt)
-                        if res_qt.get("is_qt_ct_02") and res_qt.get("extracted_standards"):
-                            save_qt_cache(uploaded_qt.name, res_qt["extracted_standards"])
-                            st.success(f"✅ Đã lưu ghi nhớ thành công: {res_qt.get('reason')}")
+        tab_pdf, tab_json = st.tabs(["📄 Học từ PDF gốc (1 lần)", "📂 Nạp file đã học (.json)"])
+
+        with tab_pdf:
+            uploaded_qt = st.file_uploader("Tải lên Quy trình QT-CT-02 (PDF)", type=["pdf"], key="qt_file")
+            if uploaded_qt:
+                if not api_key:
+                    st.warning("⚠️ Vui lòng nhập API Key ở thanh bên trái trước.")
+                else:
+                    if st.button("💾 Đọc & Ghi nhớ QT-CT-02 (1 lần)", type="primary", use_container_width=True):
+                        with st.spinner("🔍 Đang thẩm định và trích xuất toàn bộ tiêu chuẩn QT-CT-02..."):
+                            client_temp = genai.Client(api_key=api_key)
+                            res_qt = check_and_extract_qt(client_temp, uploaded_qt)
+                            if res_qt.get("is_qt_ct_02") and res_qt.get("extracted_standards"):
+                                save_qt_cache(uploaded_qt.name, res_qt["extracted_standards"])
+                                st.success(f"✅ Đã học & lưu thành công: {res_qt.get('reason')}")
+                                st.rerun()
+                            else:
+                                st.error(f"❌ SAI QUY TRÌNH HOẶC LỖI TRÍCH XUẤT: {res_qt.get('reason')}")
+
+        with tab_json:
+            uploaded_qt_json = st.file_uploader(
+                "Tải lên file học đã xuất trước đó (.json) — Không tốn token",
+                type=["json"],
+                key="qt_json_file"
+            )
+            if uploaded_qt_json:
+                if st.button("⚡ Nạp ngay file đã học", type="primary", use_container_width=True):
+                    try:
+                        imported_data = json.loads(uploaded_qt_json.getvalue().decode("utf-8"))
+                        if imported_data.get("content"):
+                            save_qt_cache(
+                                imported_data.get("filename", uploaded_qt_json.name),
+                                imported_data["content"],
+                                imported_data.get("updated_at")
+                            )
+                            st.success("✅ Đã nạp lại tri thức QT-CT-02 thành công (0 token)!")
                             st.rerun()
                         else:
-                            st.error(f"❌ SAI QUY TRÌNH HOẶC LỖI TRÍCH XUẤT: {res_qt.get('reason')}")
+                            st.error("❌ File JSON không đúng cấu trúc file học QT-CT-02 (thiếu trường 'content').")
+                    except Exception as e:
+                        st.error(f"❌ Lỗi đọc file JSON: {e}")
 
 # --- CỘT 2: UPLOAD VÀ CHECK FILE BIÊN BẢN ---
 with col2:
@@ -324,7 +370,6 @@ if st.button("🚀 BẮT ĐẦU THẨM ĐỊNH & PHÂN TÍCH", type="primary", u
         response = chat.send_message(message=[pdf_bb, main_prompt])
         text = response.text
 
-        # Xóa file biên bản tạm trên cloud sau khi xong
         try:
             client.files.delete(name=pdf_bb.name)
         except Exception:
@@ -340,50 +385,4 @@ if st.button("🚀 BẮT ĐẦU THẨM ĐỊNH & PHÂN TÍCH", type="primary", u
         data = {
             "{{THONG_TIN_CHUNG}}": extract_content("THONG_TIN_CHUNG", text),
             "{{DANH_GIA}}": extract_content("DANH_GIA", text),
-            "{{DANH_GIA_KET_LUAN}}": extract_content("DANH_GIA_KET_LUAN", text),
-            "{{NHAN_DINH}}": extract_content("NHAN_DINH", text),
-            "{{KHUYEN_NGHI}}": extract_content("KHUYEN_NGHI", text)
-        }
-
-        save_to_knowledge_base({
-            "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "file_bb": uploaded_bb.name,
-            "evaluation_match": data["{{DANH_GIA_KET_LUAN}}"][:250]
-        })
-
-        st.subheader("📑 Kết quả thẩm định & Đối soát kỹ thuật")
-
-        with st.expander("📌 1. Thông tin chung tuyến cáp", expanded=True):
-            st.write(data["{{THONG_TIN_CHUNG}}"])
-
-        with st.expander("📊 2. Đánh giá số liệu đo CBM so với QT-CT-02", expanded=True):
-            st.write(data["{{DANH_GIA}}"])
-
-        with st.expander("🔍 3. Thẩm định tính chuẩn xác của Kết luận Biên bản", expanded=True):
-            if "KHÔNG KHỚP" in data["{{DANH_GIA_KET_LUAN}}"].upper():
-                st.error(data["{{DANH_GIA_KET_LUAN}}"])
-            else:
-                st.success(data["{{DANH_GIA_KET_LUAN}}"])
-
-        with st.expander("⚠️ 4. Nhận định rủi ro & Cách điện", expanded=True):
-            st.write(data["{{NHAN_DINH}}"])
-
-        with st.expander("💡 5. Khuyến nghị giải pháp vận hành", expanded=True):
-            st.write(data["{{KHUYEN_NGHI}}"])
-
-        doc_bytes = fill_report_bytes(data)
-        if doc_bytes:
-            st.download_button(
-                label="📥 TẢI XUỐNG BÁO CÁO HOÀN THIỆN (.DOCX)",
-                data=doc_bytes,
-                file_name=f"Bao_Cao_CBM_{int(time.time())}.docx",
-                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                type="primary",
-                use_container_width=True
-            )
-        else:
-            st.info("ℹ️ Không tìm thấy file `Bao_Cao_mau.docx` trong thư mục chạy để tạo file tải về.")
-
-    except Exception as e:
-        status_box.update(label="Có lỗi phát sinh!", state="error")
-        st.error(f"❌ Lỗi hệ thống: {e}")
+            "{{DANH_GIA_KET_LUAN}}": extract_content("DANH_GIA_KET_LUAN",
