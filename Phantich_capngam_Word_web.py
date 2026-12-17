@@ -1,7 +1,7 @@
 import streamlit as st
 from google import genai
 from google.genai import types
-import time, os, re, json, io, tempfile
+import time, os, re, json, io
 from docx import Document
 from docx.shared import Pt
 
@@ -12,16 +12,14 @@ st.set_page_config(
 )
 
 KNOWLEDGE_FILE = "knowledge_history.json"
+QT_CACHE_FILE = "qt_ct_02_cache.json"
 
+# Khởi tạo file lịch sử nếu chưa có
 if not os.path.exists(KNOWLEDGE_FILE):
     with open(KNOWLEDGE_FILE, "w", encoding="utf-8") as f:
         json.dump([], f, ensure_ascii=False, indent=4)
 
 # Quản lý trạng thái thẩm định file
-if "qt_valid" not in st.session_state:
-    st.session_state.qt_valid = False
-    st.session_state.qt_name = ""
-    st.session_state.qt_msg = ""
 if "bb_valid" not in st.session_state:
     st.session_state.bb_valid = False
     st.session_state.bb_name = ""
@@ -31,11 +29,32 @@ def clean_api_key(key: str) -> str:
     """Loại bỏ triệt để ký tự Cyrillic \u0410 và ký tự ngoài ASCII khỏi API Key"""
     if not key:
         return ""
-    # Thay thế chữ Cyrillic 'А' (\u0410) thành chữ Latin 'A' chuẩn
     k = key.replace('\u0410', 'A')
-    # Lọc bỏ toàn bộ ký tự không thuộc bảng mã ASCII và khoảng trắng thừa
     k = k.strip().encode('ascii', 'ignore').decode('ascii')
     return k
+
+def load_qt_cache():
+    """Đọc bản ghi nhớ QT-CT-02 đã lưu cục bộ"""
+    if os.path.exists(QT_CACHE_FILE):
+        try:
+            with open(QT_CACHE_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if data.get("content"):
+                    return data
+        except Exception:
+            return None
+    return None
+
+def save_qt_cache(filename, summary_content):
+    """Lưu bản ghi nhớ QT-CT-02 xuống đĩa để dùng vĩnh viễn cho các lần sau"""
+    cache_data = {
+        "filename": filename,
+        "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "content": summary_content
+    }
+    with open(QT_CACHE_FILE, "w", encoding="utf-8") as f:
+        json.dump(cache_data, f, ensure_ascii=False, indent=4)
+    return cache_data
 
 def save_to_knowledge_base(record_info):
     try:
@@ -44,6 +63,7 @@ def save_to_knowledge_base(record_info):
             history.append(record_info)
             f.seek(0)
             json.dump(history[-20:], f, ensure_ascii=False, indent=4)
+            f.truncate()
     except Exception as e:
         st.warning(f"⚠️ Không thể lưu lịch sử: {e}")
 
@@ -52,7 +72,7 @@ def fill_report_bytes(data_dict, template_path="Bao_Cao_mau.docx"):
         return None
 
     doc = Document(template_path)
-    clean_data = {k: str(v).replace("*", "").replace("#", "").replace("$", "").strip() 
+    clean_data = {k: str(v).replace("*", "").replace("#", "").replace("$", "").strip()
                   for k, v in data_dict.items()}
 
     def replace_in_paragraphs(paragraphs):
@@ -92,25 +112,40 @@ def upload_bytes_to_gemini(client, uploaded_file):
         file = client.files.get(name=file.name)
     return file
 
-def check_qt_validity(client, uploaded_file):
+def check_and_extract_qt(client, uploaded_file):
+    """Kiểm tra tính hợp lệ VÀ trích xuất toàn bộ tiêu chuẩn QT-CT-02 trong 1 lần gọi duy nhất để tiết kiệm token"""
     try:
         pdf_file = upload_bytes_to_gemini(client, uploaded_file)
         prompt = """
-        Kiểm tra tài liệu PDF này có phải là Quy trình thử nghiệm cáp ngầm 'QT-CT-02' của EVNHCMC hay không.
-        Trả về DUY NHẤT định dạng JSON:
-        {"is_qt_ct_02": true/false, "reason": "Giải thích ngắn gọn"}
+        Thực hiện 2 nhiệm vụ sau với tài liệu PDF đính kèm:
+        1. Kiểm tra đây có phải là Quy trình thử nghiệm cáp ngầm 'QT-CT-02' của EVNHCMC hay không.
+        2. Nếu ĐÚNG, hãy trích xuất ĐẦY ĐỦ, CHÍNH XÁC mọi ngưỡng tiêu chuẩn, chỉ tiêu kỹ thuật, điều kiện đánh giá Đạt/Không Đạt, điện áp khởi phát PD, biên độ pC/dBmV, vị trí, chu kỳ CBM, quy định hộp nối/đầu cáp... để lưu làm cơ sở dữ liệu đối soát lâu dài (không bỏ sót bảng biểu/con số).
+
+        Trả về DUY NHẤT định dạng JSON sau:
+        {
+            "is_qt_ct_02": true/false,
+            "reason": "Giải thích ngắn gọn lý do hợp lệ/không hợp lệ",
+            "extracted_standards": "Toàn bộ nội dung tiêu chuẩn kỹ thuật trích xuất dạng văn bản rõ ràng (để trống nếu false)"
+        }
         """
         chat = client.chats.create(
             model="gemini-3.6-flash",
             config=types.GenerateContentConfig(response_mime_type="application/json")
         )
         res = chat.send_message(message=[pdf_file, prompt])
+        
+        # Xóa file trên cloud sau khi đã đọc xong để gọn tài nguyên
+        try:
+            client.files.delete(name=pdf_file.name)
+        except Exception:
+            pass
+
         match = re.search(r'\{.*\}', res.text, re.DOTALL)
         if match:
             return json.loads(match.group(0))
-        return {"is_qt_ct_02": False, "reason": "Không thể trích xuất JSON"}
+        return {"is_qt_ct_02": False, "reason": "Không thể trích xuất JSON", "extracted_standards": ""}
     except Exception as e:
-        return {"is_qt_ct_02": False, "reason": str(e)}
+        return {"is_qt_ct_02": False, "reason": str(e), "extracted_standards": ""}
 
 def check_bb_validity(client, uploaded_file):
     try:
@@ -127,59 +162,75 @@ def check_bb_validity(client, uploaded_file):
         res = chat.send_message(message=[pdf_file, prompt])
         match = re.search(r'\{.*\}', res.text, re.DOTALL)
         if match:
-            return json.loads(match.group(0))
-        return {"is_cable_report": False, "reason": "Không thể trích xuất JSON"}
+            data = json.loads(match.group(0))
+            return data, pdf_file
+        return {"is_cable_report": False, "reason": "Không thể trích xuất JSON"}, pdf_file
     except Exception as e:
-        return {"is_cable_report": False, "reason": str(e)}
+        return {"is_cable_report": False, "reason": str(e)}, None
 
 # --- GIAO DIỆN CHÍNH ---
 st.title("⚡ AI Phân Tích & Thẩm Định Biên Bản Cáp Ngầm - EVNHCMC")
-st.caption("Hệ thống thẩm định tức thì tài liệu đầu vào & Đối soát quy trình QT-CT-02")
+st.caption("Hệ thống tự động ghi nhớ quy trình QT-CT-02 (tối ưu token) & Đối soát biên bản hiện trường")
+
+qt_cache = load_qt_cache()
 
 with st.sidebar:
     st.header("⚙️ Cấu hình hệ thống")
     raw_api_key = st.text_input("Nhập Google Gemini API Key (AQ... hoặc AIzaSy...):", type="password")
     api_key = clean_api_key(raw_api_key)
     st.divider()
+    st.markdown("**Trạng thái Quy trình QT-CT-02:**")
+    if qt_cache:
+        st.success(f"Đã ghi nhớ: `{qt_cache['filename']}`")
+        st.caption(f"Cập nhật lúc: {qt_cache['updated_at']}")
+        if st.button("🗑️ Xóa bộ nhớ QT-CT-02 để nạp lại"):
+            if os.path.exists(QT_CACHE_FILE):
+                os.remove(QT_CACHE_FILE)
+            st.rerun()
+    else:
+        st.warning("Chưa ghi nhớ quy trình. Vui lòng tải file PDF QT-CT-02 lần đầu.")
+
+    st.divider()
     st.markdown("**Yêu cầu tệp:**")
-    st.markdown("- Quy trình: `QT-CT-02`")
+    st.markdown("- Quy trình: `QT-CT-02` (chỉ cần nạp 1 lần)")
     st.markdown("- Biên bản: `Biên bản thử nghiệm / CBM cáp ngầm`")
 
 col1, col2 = st.columns(2)
 
-# --- CỘT 1: UPLOAD VÀ CHECK FILE QUY TRÌNH ---
+# --- CỘT 1: FILE QUY TRÌNH (ƯU TIÊN DÙNG BỘ NHỚ ĐÃ LƯU) ---
 with col1:
-    st.subheader("1. File Quy trình kỹ thuật")
-    uploaded_qt = st.file_uploader("Tải lên Quy trình thử nghiệm (PDF)", type=["pdf"], key="qt_file")
-    
-    if uploaded_qt:
-        if not api_key:
-            st.warning("⚠️ Vui lòng nhập API Key ở thanh bên trái trước để hệ thống thẩm định file.")
-        else:
-            safe_qt_id = f"{uploaded_qt.name}_{uploaded_qt.size}"
-            if st.session_state.qt_name != safe_qt_id:
-                with st.spinner("🔍 Đang thẩm định file Quy trình QT-CT-02..."):
-                    client_temp = genai.Client(api_key=api_key)
-                    res_qt = check_qt_validity(client_temp, uploaded_qt)
-                    if res_qt.get("is_qt_ct_02"):
-                        st.session_state.qt_valid = True
-                        st.session_state.qt_name = safe_qt_id
-                        st.session_state.qt_msg = res_qt.get("reason", "Quy trình hợp lệ.")
-                    else:
-                        st.session_state.qt_valid = False
-                        st.session_state.qt_name = safe_qt_id
-                        st.session_state.qt_msg = res_qt.get("reason", "Không phải quy trình QT-CT-02.")
-            
-            if st.session_state.qt_valid:
-                st.success(f"✅ Hợp lệ: {st.session_state.qt_msg}")
+    st.subheader("1. File Quy trình kỹ thuật (QT-CT-02)")
+    if qt_cache:
+        st.info(
+            f"✅ **Đã sử dụng bản ghi nhớ QT-CT-02** (từ `{qt_cache['filename']}`).\n\n"
+            "Không cần tải lại và không tốn token đọc lại PDF cho các lần đối soát sau!"
+        )
+        with st.expander("👁️ Xem nội dung tiêu chuẩn AI đang ghi nhớ"):
+            st.text(qt_cache["content"])
+        qt_ready = True
+    else:
+        uploaded_qt = st.file_uploader("Tải lên Quy trình QT-CT-02 (Chỉ cần nạp 1 lần duy nhất)", type=["pdf"], key="qt_file")
+        qt_ready = False
+        if uploaded_qt:
+            if not api_key:
+                st.warning("⚠️ Vui lòng nhập API Key ở thanh bên trái trước.")
             else:
-                st.error(f"❌ SAI QUY TRÌNH: {st.session_state.qt_msg}\n\n👉 Vui lòng tải lại đúng file quy trình QT-CT-02!")
+                if st.button("💾 Đọc & Ghi nhớ QT-CT-02 (1 lần)", type="primary"):
+                    with st.spinner("🔍 Đang thẩm định và trích xuất toàn bộ tiêu chuẩn QT-CT-02..."):
+                        client_temp = genai.Client(api_key=api_key)
+                        res_qt = check_and_extract_qt(client_temp, uploaded_qt)
+                        if res_qt.get("is_qt_ct_02") and res_qt.get("extracted_standards"):
+                            save_qt_cache(uploaded_qt.name, res_qt["extracted_standards"])
+                            st.success(f"✅ Đã lưu ghi nhớ thành công: {res_qt.get('reason')}")
+                            st.rerun()
+                        else:
+                            st.error(f"❌ SAI QUY TRÌNH HOẶC LỖI TRÍCH XUẤT: {res_qt.get('reason')}")
 
 # --- CỘT 2: UPLOAD VÀ CHECK FILE BIÊN BẢN ---
 with col2:
     st.subheader("2. File Biên bản hiện trường")
     uploaded_bb = st.file_uploader("Tải lên Biên bản thử nghiệm cáp (PDF)", type=["pdf"], key="bb_file")
-    
+
     if uploaded_bb:
         if not api_key:
             st.warning("⚠️ Vui lòng nhập API Key ở thanh bên trái trước để hệ thống thẩm định file.")
@@ -188,7 +239,7 @@ with col2:
             if st.session_state.bb_name != safe_bb_id:
                 with st.spinner("🔍 Đang thẩm định file Biên bản thử nghiệm cáp ngầm..."):
                     client_temp = genai.Client(api_key=api_key)
-                    res_bb = check_bb_validity(client_temp, uploaded_bb)
+                    res_bb, _ = check_bb_validity(client_temp, uploaded_bb)
                     if res_bb.get("is_cable_report"):
                         st.session_state.bb_valid = True
                         st.session_state.bb_name = safe_bb_id
@@ -197,7 +248,7 @@ with col2:
                         st.session_state.bb_valid = False
                         st.session_state.bb_name = safe_bb_id
                         st.session_state.bb_msg = res_bb.get("reason", "Không phải biên bản thử nghiệm cáp ngầm.")
-            
+
             if st.session_state.bb_valid:
                 st.success(f"✅ Hợp lệ: {st.session_state.bb_msg}")
             else:
@@ -206,16 +257,15 @@ with col2:
 st.write("")
 
 # --- NÚT BẮT ĐẦU PHÂN TÍCH ---
-can_run = st.session_state.qt_valid and st.session_state.bb_valid
+can_run = qt_ready and st.session_state.bb_valid
 
 if st.button("🚀 BẮT ĐẦU THẨM ĐỊNH & PHÂN TÍCH", type="primary", use_container_width=True, disabled=not can_run):
     status_box = st.status("Đang tiến hành phân tích và thẩm định đối soát...", expanded=True)
-    
+
     try:
         client = genai.Client(api_key=api_key)
 
-        status_box.write("⏳ Đang chuẩn bị dữ liệu vào bộ xử lý AI Cloud...")
-        pdf_qt = upload_bytes_to_gemini(client, uploaded_qt)
+        status_box.write("⏳ Đang nạp Biên bản hiện trường (dùng trực tiếp bộ nhớ QT-CT-02 để tiết kiệm token)...")
         pdf_bb = upload_bytes_to_gemini(client, uploaded_bb)
 
         system_instruction = """
@@ -225,7 +275,7 @@ if st.button("🚀 BẮT ĐẦU THẨM ĐỊNH & PHÂN TÍCH", type="primary", u
         """
 
         status_box.write("🧠 Đang bóc tách thông số kỹ thuật và thẩm định tính trung thực của kết luận...")
-        
+
         history_context = ""
         if os.path.exists(KNOWLEDGE_FILE):
             with open(KNOWLEDGE_FILE, "r", encoding="utf-8") as f:
@@ -234,7 +284,12 @@ if st.button("🚀 BẮT ĐẦU THẨM ĐỊNH & PHÂN TÍCH", type="primary", u
                     history_context = f"\n[LỊCH SỬ ĐỐI SOÁT ĐỂ ĐẢM BẢO NHẤT QUÁN]:\n{json.dumps(hist[-3:], ensure_ascii=False)}"
 
         main_prompt = f"""
-        Dựa vào Quy trình QT-CT-02 (Tệp 1) và Biên bản Thử nghiệm Phóng điện cục bộ CBM (Tệp 2), hãy thực hiện phân tích chuyên sâu.
+        Dưới đây là TIÊU CHUẨN QUY TRÌNH QT-CT-02 ĐÃ ĐƯỢC GHI NHỚ (thay thế cho file PDF quy trình):
+        <QUY_TRINH_QT_CT_02>
+        {qt_cache['content']}
+        </QUY_TRINH_QT_CT_02>
+
+        Dựa vào tiêu chuẩn QT-CT-02 ở trên và Biên bản Thử nghiệm Phóng điện cục bộ CBM (tệp PDF đính kèm), hãy thực hiện phân tích chuyên sâu.
         {history_context}
 
         Hãy xuất thông tin ĐÚNG BẮT BUỘC theo các thẻ sau:
@@ -266,8 +321,14 @@ if st.button("🚀 BẮT ĐẦU THẨM ĐỊNH & PHÂN TÍCH", type="primary", u
             model="gemini-3.6-flash",
             config=types.GenerateContentConfig(system_instruction=system_instruction)
         )
-        response = chat.send_message(message=[pdf_qt, pdf_bb, main_prompt])
+        response = chat.send_message(message=[pdf_bb, main_prompt])
         text = response.text
+
+        # Xóa file biên bản tạm trên cloud sau khi xong
+        try:
+            client.files.delete(name=pdf_bb.name)
+        except Exception:
+            pass
 
         status_box.update(label="Thẩm định hoàn tất thành công!", state="complete", expanded=False)
 
@@ -291,7 +352,7 @@ if st.button("🚀 BẮT ĐẦU THẨM ĐỊNH & PHÂN TÍCH", type="primary", u
         })
 
         st.subheader("📑 Kết quả thẩm định & Đối soát kỹ thuật")
-        
+
         with st.expander("📌 1. Thông tin chung tuyến cáp", expanded=True):
             st.write(data["{{THONG_TIN_CHUNG}}"])
 
@@ -321,7 +382,7 @@ if st.button("🚀 BẮT ĐẦU THẨM ĐỊNH & PHÂN TÍCH", type="primary", u
                 use_container_width=True
             )
         else:
-            st.info("ℹ️ Không tìm thấy file `Bao_Cao_mau.docx` trong thư mục chạy để tạo file tải về.")[cite: 4]
+            st.info("ℹ️ Không tìm thấy file `Bao_Cao_mau.docx` trong thư mục chạy để tạo file tải về.")
 
     except Exception as e:
         status_box.update(label="Có lỗi phát sinh!", state="error")
