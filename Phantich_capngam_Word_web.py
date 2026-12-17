@@ -72,7 +72,7 @@ def fill_report_bytes(data_dict, template_path="Bao_Cao_mau.docx"):
         return None
 
     doc = Document(template_path)
-    clean_data = {k: str(v).replace("*", "").replace("#", "").replace("\$", "").strip()
+    clean_data = {k: str(v).replace("*", "").replace("#", "").replace("$", "").strip()
                   for k, v in data_dict.items()}
 
     def replace_in_paragraphs(paragraphs):
@@ -385,4 +385,50 @@ if st.button("🚀 BẮT ĐẦU THẨM ĐỊNH & PHÂN TÍCH", type="primary", u
         data = {
             "{{THONG_TIN_CHUNG}}": extract_content("THONG_TIN_CHUNG", text),
             "{{DANH_GIA}}": extract_content("DANH_GIA", text),
-            "{{DANH_GIA_KET_LUAN}}": extract_content("DANH_GIA_KET_LUAN",
+            "{{DANH_GIA_KET_LUAN}}": extract_content("DANH_GIA_KET_LUAN", text),
+            "{{NHAN_DINH}}": extract_content("NHAN_DINH", text),
+            "{{KHUYEN_NGHI}}": extract_content("KHUYEN_NGHI", text)
+        }
+
+        save_to_knowledge_base({
+            "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "file_bb": uploaded_bb.name,
+            "evaluation_match": data["{{DANH_GIA_KET_LUAN}}"][:250]
+        })
+
+        st.subheader("📑 Kết quả thẩm định & Đối soát kỹ thuật")
+
+        with st.expander("📌 1. Thông tin chung tuyến cáp", expanded=True):
+            st.write(data["{{THONG_TIN_CHUNG}}"])
+
+        with st.expander("📊 2. Đánh giá số liệu đo CBM so với QT-CT-02", expanded=True):
+            st.write(data["{{DANH_GIA}}"])
+
+        with st.expander("🔍 3. Thẩm định tính chuẩn xác của Kết luận Biên bản", expanded=True):
+            if "KHÔNG KHỚP" in data["{{DANH_GIA_KET_LUAN}}"].upper():
+                st.error(data["{{DANH_GIA_KET_LUAN}}"])
+            else:
+                st.success(data["{{DANH_GIA_KET_LUAN}}"])
+
+        with st.expander("⚠️ 4. Nhận định rủi ro & Cách điện", expanded=True):
+            st.write(data["{{NHAN_DINH}}"])
+
+        with st.expander("💡 5. Khuyến nghị giải pháp vận hành", expanded=True):
+            st.write(data["{{KHUYEN_NGHI}}"])
+
+        doc_bytes = fill_report_bytes(data)
+        if doc_bytes:
+            st.download_button(
+                label="📥 TẢI XUỐNG BÁO CÁO HOÀN THIỆN (.DOCX)",
+                data=doc_bytes,
+                file_name=f"Bao_Cao_CBM_{int(time.time())}.docx",
+                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                type="primary",
+                use_container_width=True
+            )
+        else:
+            st.info("ℹ️ Không tìm thấy file `Bao_Cao_mau.docx` trong thư mục chạy để tạo file tải về.")
+
+    except Exception as e:
+        status_box.update(label="Có lỗi phát sinh!", state="error")
+        st.error(f"❌ Lỗi hệ thống: {e}")
